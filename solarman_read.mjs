@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Read live data from a SOFAR inverter through its Wi-Fi stick logger (LSW-3 / Solarman) on the LAN.
-// Node.js 18+, no dependencies. Same protocol as solarman_read.py.
+// Čítanie živých dát z meniča SOFAR cez jeho Wi-Fi logger (LSW-3 / Solarman) v lokálnej sieti.
+// Node.js 18+, bez závislostí. Rovnaký protokol ako solarman_read.py.
 //
 //   node solarman_read.mjs --discover
 //   node solarman_read.mjs 192.168.1.50 [--sn 1234567890] [--loop 5]
@@ -53,7 +53,7 @@ export class Logger {
     if (this.sock) return;
     await new Promise((res, rej) => {
       const s = net.connect({ host: this.ip, port: V5_PORT, noDelay: true }, () => res());
-      s.setTimeout(this.timeoutMs, () => s.destroy(new Error("timeout")));
+      s.setTimeout(this.timeoutMs, () => s.destroy(new Error("vypršal časový limit")));
       s.on("error", (e) => { this.sock = null; rej(e); });
       s.on("close", () => { this.sock = null; });
       s.on("data", (d) => { this.rx = Buffer.concat([this.rx, d]); this.wake?.(); });
@@ -65,8 +65,8 @@ export class Logger {
 
   async take(n, deadline) {
     while (this.rx.length < n) {
-      if (!this.sock) throw new Error("logger closed the connection (another client connected?)");
-      if (Date.now() > deadline) throw new Error("timeout");
+      if (!this.sock) throw new Error("logger zavrel spojenie (je pripojený iný klient?)");
+      if (Date.now() > deadline) throw new Error("vypršal časový limit");
       await new Promise((r) => { this.wake = r; setTimeout(r, 50); });
     }
     const out = this.rx.subarray(0, n);
@@ -92,17 +92,17 @@ export class Logger {
     for (;;) {
       const h = await this.take(11, deadline);
       const len = h.readUInt16LE(1);
-      if (h[0] !== 0xa5 || len < 14 || len > 300) throw new Error("bad V5 header");
+      if (h[0] !== 0xa5 || len < 14 || len > 300) throw new Error("chybná hlavička V5");
       const b = await this.take(len + 2, deadline);
       let sum = 0; for (let i = 1; i < 11; i++) sum += h[i]; for (let i = 0; i < len; i++) sum += b[i];
-      if (b[len + 1] !== 0x15 || b[len] !== (sum & 0xff)) throw new Error("bad V5 checksum");
-      if (h.readUInt16LE(3) !== 0x1510 || h[5] !== this.seq) continue;  // unsolicited frame
-      if (h.readUInt32LE(7) !== this.serial) throw new Error("answer from another logger serial");
-      if (b[1] !== 0x01) throw new Error(`inverter did not answer (status ${b[1]})`);
+      if (b[len + 1] !== 0x15 || b[len] !== (sum & 0xff)) throw new Error("chybný súčet V5");
+      if (h.readUInt16LE(3) !== 0x1510 || h[5] !== this.seq) continue;  // nevyžiadaný rámec
+      if (h.readUInt32LE(7) !== this.serial) throw new Error("odpoveď od loggera s iným sériovým číslom");
+      if (b[1] !== 0x01) throw new Error(`menič neodpovedal (stav ${b[1]})`);
       const p = b.subarray(14, len);
-      if (p.length < 5) throw new Error("empty Modbus answer: inverter not responding on RS485 (wrong slave id / unsupported model?)");
-      if (crc16(p.subarray(0, -2)) !== p.readUInt16LE(p.length - 2)) throw new Error("bad Modbus CRC");
-      if (p[1] & 0x80) throw new Error(`Modbus exception ${p[2]} at 0x${addr.toString(16)}`);
+      if (p.length < 5) throw new Error("prázdna odpoveď Modbus: menič neodpovedá na RS485 (zlé číslo slave / iný model?)");
+      if (crc16(p.subarray(0, -2)) !== p.readUInt16LE(p.length - 2)) throw new Error("chybné CRC Modbus");
+      if (p[1] & 0x80) throw new Error(`výnimka Modbus ${p[2]} na 0x${addr.toString(16)}`);
       return Array.from({ length: p[2] / 2 }, (_, i) => p.readUInt16BE(3 + 2 * i));
     }
   }
@@ -110,7 +110,7 @@ export class Logger {
 
 const s16 = (v) => (v & 0x8000 ? v - 0x10000 : v);
 
-// SOFAR G3 hybrid (HYD-3PH / HYD-ES). Result: grid + = import, battery + = discharge.
+// SOFAR G3 hybrid (HYD-3PH / HYD-ES). Výsledok: sieť + = odber, batéria + = vybíjanie.
 export async function readSofar(lg) {
   const o = {};
   o.grid_kw = -s16((await lg.readHolding(0x0488, 1))[0]) * 0.01; await sleep(120);
@@ -134,17 +134,17 @@ if (import.meta.url === `file://${process.argv[1].replace(/\\/g, "/").replace(/^
   if (!ip || args.includes("--discover")) {
     for (const d of await discover()) console.log(`${d.ip.padEnd(15)}  MAC ${d.mac}  SN ${d.sn}`);
   } else if (args.includes("--restart")) {
-    console.log((await restart(ip)) ? "restart sent" : "logger did not answer on UDP 48899");
+    console.log((await restart(ip)) ? "reštart odoslaný" : "logger neodpovedá na UDP 48899");
   } else {
     let sn = Number(opt("--sn")) || ((await discover(ip))[0] ?? (await discover()).find((d) => d.ip === ip))?.sn;
-    if (!sn) { console.error("logger did not answer discovery, pass --sn"); process.exit(1); }
+    if (!sn) { console.error("logger neodpovedal na vyhľadanie, zadaj --sn"); process.exit(1); }
     const lg = new Logger(ip, sn), loop = Number(opt("--loop")) || 0;
     do {
       const t0 = Date.now();
       try {
         const d = await readSofar(lg);
         console.log(new Date().toTimeString().slice(0, 8), Object.entries(d).map(([k, v]) => `${k}=${+v.toFixed(2)}`).join("  "), `(${Date.now() - t0} ms)`);
-      } catch (e) { console.log("error:", e.message); lg.close(); }
+      } catch (e) { console.log("chyba:", e.message); lg.close(); }
       if (loop) await sleep(loop * 1000);
     } while (loop);
     lg.close();

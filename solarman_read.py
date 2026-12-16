@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Read live data from a SOFAR inverter through its Wi-Fi stick logger (LSW-3 / Solarman) on the LAN.
+"""Čítanie živých dát z meniča SOFAR cez jeho Wi-Fi logger (LSW-3 / Solarman) v lokálnej sieti.
 
-No cloud, no extra libraries (Python 3.8+ standard library only).
+Bez cloudu, bez ďalších knižníc (len štandardná knižnica Python 3.8+).
 
-    python solarman_read.py --discover               # find loggers in this network (UDP 48899)
-    python solarman_read.py 192.168.1.50              # read once (SN is discovered automatically)
+    python solarman_read.py --discover               # nájde loggery v tejto sieti (UDP 48899)
+    python solarman_read.py 192.168.1.50              # jedno čítanie (SN sa zistí samo)
     python solarman_read.py 192.168.1.50 --sn 1234567890 --loop 5
-    python solarman_read.py 192.168.1.50 --restart    # restart a stuck logger (AT+Z)
+    python solarman_read.py 192.168.1.50 --restart    # reštart zaseknutého loggera (AT+Z)
 """
 import argparse
 import socket
@@ -21,7 +21,7 @@ V5_PORT = 8899
 
 # ---------------------------------------------------------------- discovery
 def discover(timeout=2.0, target="<broadcast>"):
-    """Return a list of (ip, mac, serial) of loggers that answered."""
+    """Vráti zoznam (ip, mac, sériové číslo) loggerov, ktoré odpovedali."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     s.settimeout(0.2)
@@ -40,7 +40,7 @@ def discover(timeout=2.0, target="<broadcast>"):
 
 
 def restart(ip):
-    """Restart the logger via its AT service port (no password). Takes ~30-60 s to come back."""
+    """Reštart loggera cez servisný AT port (bez hesla). Späť je asi o 30-60 s."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(1.5)
     s.sendto(DISCOVERY_MSG, (ip, DISCOVERY_PORT))
@@ -93,57 +93,57 @@ class Logger:
         while len(buf) < n:
             chunk = self.sock.recv(n - len(buf))
             if not chunk:
-                raise V5Error("logger closed the connection (another client connected?)")
+                raise V5Error("logger zavrel spojenie (je pripojený iný klient?)")
             buf += chunk
         return buf
 
     def read_holding(self, addr, count, slave=1):
-        """Modbus FC03 through the logger. Returns a list of 16-bit register values."""
+        """Modbus FC03 cez logger. Vráti zoznam 16-bitových hodnôt registrov."""
         self._connect()
         self.seq = (self.seq + 1) & 0xFF
         rtu = struct.pack(">BBHH", slave, 3, addr, count)
         rtu += struct.pack("<H", crc16_modbus(rtu))
-        payload = bytes([0x02]) + bytes(14) + rtu                       # frame type 2 + 14 B sensor/time fields
+        payload = bytes([0x02]) + bytes(14) + rtu                       # typ rámca 2 + 14 B polí senzora a časov
         header = struct.pack("<BHHBBI", 0xA5, len(payload), 0x4510, self.seq, 0, self.serial)
         body = header + payload
-        frame = body + bytes([sum(body[1:]) & 0xFF, 0x15])               # checksum over bytes 1.., end 0x15
+        frame = body + bytes([sum(body[1:]) & 0xFF, 0x15])               # súčet bajtov 1.., koniec 0x15
         self.sock.sendall(frame)
 
-        while True:  # skip unsolicited frames from the logger (different sequence / type)
+        while True:  # nevyžiadané rámce loggera (iné poradové číslo / typ) sa preskočia
             h = self._recv(11)
             start, length, ctrl, seq, _, sn = struct.unpack("<BHHBBI", h)
             if start != 0xA5 or not 14 <= length <= 300:
-                raise V5Error("bad V5 header")
+                raise V5Error("chybná hlavička V5")
             rest = self._recv(length + 2)
             if rest[-1] != 0x15 or rest[-2] != (sum(h[1:]) + sum(rest[:-2])) & 0xFF:
-                raise V5Error("bad V5 checksum")
+                raise V5Error("chybný súčet V5")
             if ctrl != 0x1510 or seq != self.seq:
                 continue
             if sn != self.serial:
-                raise V5Error("answer from another logger serial")
+                raise V5Error("odpoveď od loggera s iným sériovým číslom")
             if rest[1] != 0x01:
-                raise V5Error("logger reports the inverter did not answer (status %d)" % rest[1])
+                raise V5Error("logger hlási, že menič neodpovedal (stav %d)" % rest[1])
             rtu = rest[14:length]
             if len(rtu) < 5:
-                raise V5Error("empty Modbus answer: inverter not responding on RS485 (wrong slave id / unsupported model?)")
+                raise V5Error("prázdna odpoveď Modbus: menič neodpovedá na RS485 (zlé číslo slave / iný model?)")
             if crc16_modbus(rtu[:-2]) != struct.unpack("<H", rtu[-2:])[0]:
-                raise V5Error("bad Modbus CRC")
+                raise V5Error("chybné CRC Modbus")
             if rtu[1] & 0x80:
-                raise ModbusException("Modbus exception %d at 0x%04X" % (rtu[2], addr))
+                raise ModbusException("výnimka Modbus %d na 0x%04X" % (rtu[2], addr))
             n = rtu[2]
             return list(struct.unpack(">%dH" % (n // 2), rtu[3:3 + n]))
 
 
-# ---------------------------------------------------------------- SOFAR G3 hybrid (HYD-3PH / HYD-ES) register map
+# ---------------------------------------------------------------- SOFAR G3 hybrid (HYD-3PH / HYD-ES) mapa registrov
 def s16(v):
     return v - 0x10000 if v & 0x8000 else v
 
 
 def read_sofar(lg):
-    """One full read. Sign convention of the result: grid + = import, battery + = discharge."""
+    """Jedno úplné čítanie. Znamienka výsledku: sieť + = odber, batéria + = vybíjanie."""
     out = {}
-    out["grid_kw"] = -s16(lg.read_holding(0x0488, 1)[0]) * 0.01           # register: + = export
-    time.sleep(0.12)                                                     # logger handles one request at a time
+    out["grid_kw"] = -s16(lg.read_holding(0x0488, 1)[0]) * 0.01           # register: + = dodávka
+    time.sleep(0.12)                                                     # logger spracuje naraz len jednu požiadavku
     out["load_kw"] = lg.read_holding(0x04AF, 1)[0] * 0.01
     time.sleep(0.12)
     pv = lg.read_holding(0x0586, 4)
@@ -152,10 +152,10 @@ def read_sofar(lg):
     out["pv_total_kw"] = lg.read_holding(0x05C4, 1)[0] * 0.1
     time.sleep(0.12)
     bat = lg.read_holding(0x0667, 2)
-    out["battery_kw"] = -s16(bat[0]) * 0.1                               # register: + = charge
+    out["battery_kw"] = -s16(bat[0]) * 0.1                               # register: + = nabíjanie
     out["soc_pct"] = bat[1]
     time.sleep(0.12)
-    e = lg.read_holding(0x0684, 24)                                      # 6 x (today, total) as U32, high word first
+    e = lg.read_holding(0x0684, 24)                                      # 6 x (dnes, celkom) ako U32, vyššie slovo prvé
     names = ["pv", "load", "import", "export", "charge", "discharge"]
     for i, n in enumerate(names):
         out[n + "_today_kwh"] = ((e[4 * i] << 16) | e[4 * i + 1]) * 0.01
@@ -166,7 +166,7 @@ def read_sofar(lg):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ip", nargs="?")
-    ap.add_argument("--sn", type=int, help="logger serial number (sticker / discovery)")
+    ap.add_argument("--sn", type=int, help="sériové číslo loggera (nálepka / vyhľadanie)")
     ap.add_argument("--discover", action="store_true")
     ap.add_argument("--restart", action="store_true")
     ap.add_argument("--loop", type=float, metavar="SECONDS")
@@ -177,13 +177,13 @@ def main():
             print("%-15s  MAC %s  SN %d" % (ip, mac, sn))
         return
     if a.restart:
-        print("restart sent" if restart(a.ip) else "logger did not answer on UDP 48899")
+        print("reštart odoslaný" if restart(a.ip) else "logger neodpovedá na UDP 48899")
         return
     sn = a.sn
     if not sn:
         hit = [d for d in discover(target=a.ip)] or [d for d in discover() if d[0] == a.ip]
         if not hit:
-            sys.exit("logger did not answer discovery, pass --sn")
+            sys.exit("logger neodpovedal na vyhľadanie, zadaj --sn")
         sn = hit[0][2]
     lg = Logger(a.ip, sn)
     while True:
@@ -193,7 +193,7 @@ def main():
             print(time.strftime("%H:%M:%S"), "  ".join("%s=%g" % (k, round(v, 2)) for k, v in d.items()),
                   "(%d ms)" % ((time.time() - t0) * 1000))
         except (OSError, V5Error) as ex:
-            print("error:", ex)
+            print("chyba:", ex)
             lg.close()
         if not a.loop:
             break

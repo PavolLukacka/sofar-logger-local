@@ -1,148 +1,148 @@
-# Reading a SOFAR inverter locally through its Wi-Fi logger
+# Lokálne čítanie meniča SOFAR cez jeho Wi-Fi logger
 
-SOFAR hybrid inverters ship with a Wi-Fi stick logger (LSW-3, Solarman/IGEN). Besides uploading to the cloud,
-the logger accepts Modbus requests on the **local network**. That gives live values every few seconds
-instead of the cloud's multi-minute delay, and it works when the internet or the cloud is down.
+Hybridné meniče SOFAR majú Wi-Fi logger (LSW-3, Solarman/IGEN). Okrem odosielania do cloudu prijíma logger
+požiadavky Modbus aj v **lokálnej sieti**. Živé hodnoty sú tak k dispozícii každých pár sekúnd namiesto
+niekoľkominútového oneskorenia cloudu a čítanie funguje aj vtedy, keď nejde internet alebo cloud.
 
-This repo documents the protocol and contains two small, dependency-free reference clients:
+Tento repozitár popisuje protokol a obsahuje dva malé ukážkové klienty bez závislostí:
 
-| File | Runtime |
+| Súbor | Prostredie |
 |---|---|
-| `solarman_read.py` | Python 3.8+ (standard library only) |
-| `solarman_read.mjs` | Node.js 18+ (no packages) |
+| `solarman_read.py` | Python 3.8+ (len štandardná knižnica) |
+| `solarman_read.mjs` | Node.js 18+ (bez balíkov) |
 
 ```sh
-python solarman_read.py --discover                    # list loggers in this network
-python solarman_read.py 192.168.1.50                   # one read (serial found automatically)
+python solarman_read.py --discover                    # zoznam loggerov v tejto sieti
+python solarman_read.py 192.168.1.50                   # jedno čítanie (SN sa zistí samo)
 python solarman_read.py 192.168.1.50 --sn 1234567890 --loop 5
-python solarman_read.py 192.168.1.50 --restart         # restart a stuck logger
+python solarman_read.py 192.168.1.50 --restart         # reštart zaseknutého loggera
 ```
 
-**Read-only.** Everything here uses Modbus function 03. Nothing is written to the inverter.
+**Len čítanie.** Všetko používa Modbus funkciu 03. Do meniča sa nič nezapisuje.
 
 ---
 
-## 1. Finding the logger – UDP 48899
+## 1. Vyhľadanie loggera – UDP 48899
 
-Send the ASCII string `WIFIKIT-214028-READ` to UDP port **48899** (broadcast, or unicast to a known IP).
-Every logger answers with one datagram:
+Pošli ASCII reťazec `WIFIKIT-214028-READ` na UDP port **48899** (broadcast, alebo priamo na známu IP).
+Každý logger odpovie jedným datagramom:
 
 ```
 192.168.1.50,AABBCCDDEEFF,1234567890
-   IP        MAC          logger serial number (the 10-digit number on the sticker)
+   IP        MAC          sériové číslo loggera (10-miestne číslo z nálepky)
 ```
 
-Collect answers for ~2 s; several loggers can be in one network. Some loggers ignore the broadcast but
-answer a unicast probe, so when you know the IP, probe it directly. The **serial number is required** for
-every request (it is inside each frame), so keep it together with the MAC. The IP can change with DHCP.
+Odpovede zbieraj asi 2 s, v jednej sieti môže byť viac loggerov. Niektoré loggery na broadcast neodpovedajú,
+ale na priamu požiadavku áno – keď poznáš IP, pýtaj sa priamo. **Sériové číslo je potrebné** pri každej
+požiadavke (je súčasťou rámca), preto si ho pamätaj spolu s MAC. IP sa môže cez DHCP zmeniť.
 
-## 2. Reading registers – Solarman V5 on TCP 8899
+## 2. Čítanie registrov – Solarman V5 na TCP 8899
 
-Connect to TCP port **8899**. Each request is a Modbus RTU frame wrapped in a Solarman V5 frame.
-The logger forwards it to the inverter over RS485 and wraps the answer the same way.
+Pripoj sa na TCP port **8899**. Každá požiadavka je rámec Modbus RTU zabalený do rámca Solarman V5.
+Logger ho pošle meniču cez RS485 a odpoveď zabalí rovnakým spôsobom.
 
-### Request (36 bytes)
+### Požiadavka (36 bajtov)
 
-| Offset | Size | Value |
+| Posun | Veľkosť | Hodnota |
 |---|---|---|
-| 0 | 1 | `A5` start |
-| 1 | 2 | payload length, little-endian = `17 00` (23) |
-| 3 | 2 | control code `10 45` (request) |
-| 5 | 1 | sequence number (echoed in the reply) |
+| 0 | 1 | `A5` začiatok |
+| 1 | 2 | dĺžka dát, little-endian = `17 00` (23) |
+| 3 | 2 | riadiaci kód `10 45` (požiadavka) |
+| 5 | 1 | poradové číslo (vráti sa v odpovedi) |
 | 6 | 1 | `00` |
-| 7 | 4 | **logger serial number**, uint32 little-endian |
-| 11 | 1 | `02` frame type |
-| 12 | 14 | zeros (sensor type, delivery time, power-on time, offset time) |
-| 26 | 8 | Modbus RTU: `01 03 AAAA NNNN CRC` – slave 1, FC03, start address (BE), count (BE), CRC-16/Modbus (LE) |
-| 34 | 1 | checksum: sum of bytes 1…33, mod 256 |
-| 35 | 1 | `15` end |
+| 7 | 4 | **sériové číslo loggera**, uint32 little-endian |
+| 11 | 1 | `02` typ rámca |
+| 12 | 14 | nuly (typ senzora, časy) |
+| 26 | 8 | Modbus RTU: `01 03 AAAA NNNN CRC` – slave 1, FC03, počiatočná adresa (BE), počet (BE), CRC-16/Modbus (LE) |
+| 34 | 1 | kontrolný súčet: súčet bajtov 1…33, mod 256 |
+| 35 | 1 | `15` koniec |
 
-Example – read 1 register at `0x0488` from logger SN 1234567890 (`0x499602D2`), sequence 1:
+Príklad – čítanie 1 registra na `0x0488` z loggera SN 1234567890 (`0x499602D2`), poradové číslo 1:
 
 ```
 A5 17 00 10 45 01 00 D2 02 96 49 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 03 04 88 00 01 05 10 C8 15
 ```
 
-### Reply
+### Odpoveď
 
-| Offset | Size | Value |
+| Posun | Veľkosť | Hodnota |
 |---|---|---|
 | 0 | 1 | `A5` |
-| 1 | 2 | payload length L (LE) |
-| 3 | 2 | control code **`10 15`** (reply) |
-| 5 | 1 | same sequence number as the request |
+| 1 | 2 | dĺžka dát L (LE) |
+| 3 | 2 | riadiaci kód **`10 15`** (odpoveď) |
+| 5 | 1 | rovnaké poradové číslo ako v požiadavke |
 | 6 | 1 | – |
-| 7 | 4 | logger serial number |
-| 11 | 1 | `02` frame type |
-| 12 | 1 | status: **`01` = inverter answered** |
-| 13 | 12 | times / counters (ignore) |
-| 25 | L−14 | Modbus RTU reply: `01 03 <byte count> <data…> CRC` (or `01 83 <code> CRC` = Modbus exception) |
-| 11+L | 1 | checksum (sum of bytes 1 … 10+L) |
+| 7 | 4 | sériové číslo loggera |
+| 11 | 1 | `02` typ rámca |
+| 12 | 1 | stav: **`01` = menič odpovedal** |
+| 13 | 12 | časy / počítadlá (ignorovať) |
+| 25 | L−14 | odpoveď Modbus RTU: `01 03 <počet bajtov> <dáta…> CRC` (alebo `01 83 <kód> CRC` = výnimka Modbus) |
+| 11+L | 1 | kontrolný súčet (súčet bajtov 1 … 10+L) |
 | 12+L | 1 | `15` |
 
-Validate: checksum, end byte, control `10 15`, sequence, serial, Modbus CRC. Frames with another sequence or
-control code can appear unsolicited (heartbeats) – skip them, don't fail.
+Kontroluj: súčet, koncový bajt, riadiaci kód `10 15`, poradové číslo, sériové číslo, CRC Modbus. Rámce s iným
+poradovým číslom alebo kódom môžu prísť aj nevyžiadané (heartbeat) – preskoč ich, nie je to chyba.
 
-If the Modbus part is empty (e.g. just `05 00`), the logger is fine but the **inverter did not answer**:
-wrong slave id, different model, or RS485 problem.
+Ak je časť Modbus prázdna (napr. len `05 00`), logger je v poriadku, ale **menič neodpovedal**:
+zlé číslo slave, iný model alebo problém na RS485.
 
-### Practical rules
+### Praktické pravidlá
 
-- **One request at a time**, ~100–150 ms pause between them. Keep the TCP connection open and reuse it.
-- Timeout ~2.5 s per request. On timeout/garbage: close, reconnect, retry once.
-- **Effectively one client at a time.** If another app (Home Assistant, a script on a PC, Solarman tools) is
-  connected, the logger may accept the TCP connection and close it immediately. Error to look for:
-  connection closed right after connect / before any reply.
-- A Modbus exception (`0x83`) means the register range is not supported by this model – stop asking for it.
-- Polling every 5 s does not disturb the logger's cloud upload.
+- **Jedna požiadavka naraz**, medzi nimi pauza asi 100–150 ms. TCP spojenie nechaj otvorené a používaj ho znova.
+- Časový limit asi 2,5 s na požiadavku. Pri vypršaní alebo nezmyselnej odpovedi: zavrieť, pripojiť znova,
+  skúsiť ešte raz.
+- **V podstate len jeden klient naraz.** Ak je pripojená iná aplikácia (Home Assistant, skript na PC,
+  nástroje Solarman), logger môže TCP spojenie prijať a hneď ho zavrieť. Prejaví sa to zatvorením spojenia
+  hneď po pripojení / pred odpoveďou.
+- Výnimka Modbus (`0x83`) znamená, že tento model rozsah registrov nepodporuje – už sa naň nepýtaj.
+- Čítanie každých 5 s neruší odosielanie loggera do cloudu.
 
-## 3. Register map – SOFAR G3 hybrid (HYD-3PH, HYD-ES)
+## 3. Mapa registrov – SOFAR G3 hybrid (HYD-3PH, HYD-ES)
 
-Verified on a **HYD 5KTL-3PH**. Addresses are as sent on the wire (holding registers, FC03, slave 1).
+Overené na **HYD 5KTL-3PH**. Adresy sú tak, ako idú v rámci (holding registre, FC03, slave 1).
 
-| Address | Count | Meaning | Type / scale |
+| Adresa | Počet | Význam | Typ / mierka |
 |---|---|---|---|
-| `0x0488` | 1 | grid active power | I16 × 10 W, **positive = export**, negative = import |
-| `0x04AF` | 1 | house load power | U16 × 10 W |
-| `0x0586` | 4 | PV1 power at `+0`, PV2 power at `+3` | U16 × 10 W |
-| `0x05C4` | 1 | total PV power | U16 × 100 W |
-| `0x0667` | 1 | battery power | I16 × 100 W, **positive = charging** |
-| `0x0668` | 1 | battery SOC | % |
-| `0x0684` | 24 | energy counters, 6 × (today, total) | U32, **high word first**; today × 0.01 kWh, total × 0.1 kWh |
+| `0x0488` | 1 | činný výkon do siete | I16 × 10 W, **kladné = dodávka**, záporné = odber |
+| `0x04AF` | 1 | spotreba domu | U16 × 10 W |
+| `0x0586` | 4 | výkon FV1 na `+0`, výkon FV2 na `+3` | U16 × 10 W |
+| `0x05C4` | 1 | výkon FV spolu | U16 × 100 W |
+| `0x0667` | 1 | výkon batérie | I16 × 100 W, **kladné = nabíjanie** |
+| `0x0668` | 1 | SOC batérie | % |
+| `0x0684` | 24 | počítadlá energie, 6 × (dnes, celkom) | U32, **vyššie slovo prvé**; dnes × 0,01 kWh, celkom × 0,1 kWh |
 
-Energy counter order from `0x0684`: PV, load, grid import, grid export, battery charge, battery discharge.
-Each is 4 registers: `today_hi today_lo total_hi total_lo`.
+Poradie počítadiel od `0x0684`: FV, spotreba, nákup zo siete, dodávka do siete, nabíjanie batérie, vybíjanie
+batérie. Každé má 4 registre: `dnes_hi dnes_lo celkom_hi celkom_lo`.
 
-The example clients flip signs to the usual dashboard convention: **grid + = import, battery + = discharge**.
+Ukážkové klienty otáčajú znamienka na bežnú konvenciu: **sieť + = odber, batéria + = vybíjanie**.
 
-A full cycle (6 requests) takes about 1–2 s. Power every 5 s and energy counters once a minute is plenty.
+Celý cyklus (6 požiadaviek) trvá asi 1–2 s. Výkony každých 5 s a počítadlá energie raz za minútu úplne stačia.
 
-Other SOFAR series (older G2 / KTL-X) use a different map. Unsupported ranges simply return a Modbus exception.
+Iné rady SOFAR (staršie G2 / KTL-X) majú inú mapu. Nepodporované rozsahy jednoducho vrátia výnimku Modbus.
 
-## 4. Restarting a stuck logger – AT over UDP 48899
+## 4. Reštart zaseknutého loggera – AT cez UDP 48899
 
-When the logger stops answering on 8899 (or keeps closing the connection) a restart usually helps. No password
-needed:
+Keď logger prestane odpovedať na 8899 (alebo stále zatvára spojenie), zvyčajne pomôže reštart. Heslo netreba:
 
-1. send `WIFIKIT-214028-READ` to `<ip>:48899` and wait for the `IP,MAC,SN` answer,
-2. send `+ok`,
-3. send `AT+Z\r`.
+1. pošli `WIFIKIT-214028-READ` na `<ip>:48899` a počkaj na odpoveď `IP,MAC,SN`,
+2. pošli `+ok`,
+3. pošli `AT+Z\r`.
 
-The logger reboots and is back after ~30–60 s; cloud upload pauses meanwhile. Reconnect quickly after the
-reboot if you want to be the client it serves. Don't restart in a loop – at most every ~30 min.
+Logger sa reštartuje a je späť asi o 30–60 s, odosielanie do cloudu sa medzitým preruší. Po reštarte sa pripoj
+rýchlo, ak chceš byť klient, ktorého obsluhuje. Nereštartuj dookola – najviac raz za ~30 min.
 
-Alternative: the logger web UI (`http://<ip>/`, user `admin`, default password `admin`) has a restart button
-(`POST /success.html` with `HF_PROCESS_CMD=RESTART`). On firmware `LSW3_15_MQTT_270A_1.10` this returns
-HTTP 200 but does **not** reboot, so prefer AT+Z.
+Alternatíva: web loggera (`http://<ip>/`, používateľ `admin`, predvolené heslo `admin`) má tlačidlo reštartu
+(`POST /success.html` s `HF_PROCESS_CMD=RESTART`). Na firmvéri `LSW3_15_MQTT_270A_1.10` to vráti HTTP 200,
+ale logger sa **nereštartuje**, preto je lepší AT+Z.
 
-## 5. Known issues
+## 5. Známe problémy
 
-- Some loggers (seen on firmware `LSW3_15_MQTT_270A_1.10`) answer for about a minute after a reboot and then
-  start closing every TCP connection within ~10 ms, from any client. Root cause unknown.
-- Loggers on a guest / isolated Wi-Fi are not reachable – the client must be in the same L2 network or routed
-  to the logger's IP (discovery broadcast won't cross subnets; use the IP + serial directly).
+- Niektoré loggery (videné na firmvéri `LSW3_15_MQTT_270A_1.10`) po reštarte asi minútu odpovedajú a potom
+  začnú zatvárať každé TCP spojenie do ~10 ms, od akéhokoľvek klienta. Príčina zatiaľ nie je známa.
+- Logger v hosťovskej / izolovanej Wi-Fi nie je dostupný – klient musí byť v tej istej sieti alebo mať smerovanie
+  na IP loggera (broadcast na vyhľadanie neprejde do inej podsiete; použi priamo IP a sériové číslo).
 
-## References
+## Odkazy
 
-- Solarman V5 protocol as implemented by [pysolarmanv5](https://github.com/jmccrohan/pysolarmanv5) (a full
-  Python library if you want more than this minimal client).
+- Protokol Solarman V5, ako ho implementuje [pysolarmanv5](https://github.com/jmccrohan/pysolarmanv5)
+  (plnohodnotná knižnica pre Python, ak treba viac ako tento minimálny klient).
